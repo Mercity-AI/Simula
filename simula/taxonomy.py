@@ -212,6 +212,33 @@ def sample_mix(
     )
 
 
+def apply_shares_given(
+    taxonomy: dict[str, Any], strategy: dict[str, Any], mix: list[dict[str, Any]], rules: dict[str, Any], seed: str, code_depth: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
+    """Redraw the dependent factors of a sampled mix (generation.shares_given): the top-level branch from the row of the
+    branch drawn for `given`, then the usual weighted walk below it. The shares replace the tree's top-level weights and
+    any strategy roots for that factor. Each factor has its own random stream, so every other factor keeps the draw it
+    has without the setting. never_combine still holds: only the dependent factors are redrawn to satisfy it."""
+    factors = {factor["name"]: factor for factor in taxonomy["factors"]}
+    pairs = _never_combine_rules(strategy)
+    rngs = {name: random.Random(f"{seed}:{name}") for name in rules}
+    for _ in range(_MAX_MIX_REDRAWS):
+        entries = {entry["factor"]: entry for entry in mix}
+        for name, rule in rules.items():
+            branch = (entries[rule.given].get("path") or [None])[1:2]
+            row = next((shares for key, shares in rule.shares.items() if branch and _norm_segment(key) == _norm_segment(branch[0])), None)
+            if row is None:
+                continue
+            weights = {_norm_segment(key): value for key, value in row.items()}
+            children = [{**child, "weight": weights.get(_norm_segment(child["name"]), 0.0)} for child in factors[name]["children"]]
+            node = _sample_descendant(_weighted_pick(children, rngs[name]), rngs[name])
+            entries[name] = _mix_entry(factors[name], _at_level(factors[name], node, (code_depth or {}).get(name)))
+        redrawn = [entries[entry["factor"]] for entry in mix]
+        if not _mix_violates(redrawn, pairs):
+            return redrawn
+    raise ValueError(f"generation.shares_given and the never_combine rules of strategy {strategy.get('id', '?')!r} cannot both hold.")
+
+
 def _mix_entry(factor: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
     return {"factor": factor["name"], "node": node["name"], "level": node.get("level", 0), "path": node.get("path", [node["name"]]), "description": node.get("description", "")}
 

@@ -176,6 +176,22 @@ class StrategyCfg(_Section):
         return value
 
 
+class SharesGivenCfg(_Section):
+    """One factor's top-level shares for each top-level branch of another factor (generation.shares_given). A branch of `given`
+    without a row keeps the tree weights; a child missing from a row gets no share there."""
+
+    given: str
+    shares: dict[str, dict[str, float]]
+
+    @field_validator("shares")
+    @classmethod
+    def _usable_rows(cls, shares: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+        for branch, row in shares.items():
+            if any(value < 0 for value in row.values()) or sum(row.values()) <= 0:
+                raise ValueError(f"generation.shares_given: the row for {branch!r} needs non-negative shares with a positive sum.")
+        return shares
+
+
 class GenerationCfg(_Section):
     """Generation volume + behavior knobs (consumed by generate.generate_dataset). attempts =
     ceil(target_size * overgenerate_ratio); trim controls whether accepted rows are capped at target.
@@ -188,7 +204,8 @@ class GenerationCfg(_Section):
     factor's tree (exact shares there); the writer chooses the specifics beneath. subject names the factor
     that says what a record is about ("auto" lets the model pick it once the tree is built): each of its nodes gets
     a list of situations, one per record, and batches hold one node, so records sharing a node are about different
-    concrete things. critic=False accepts every schema-valid record."""
+    concrete things. shares_given {factor: {given, shares}} draws a factor's top-level branch from shares that depend on the
+    branch drawn for another factor, instead of independently. critic=False accepts every schema-valid record."""
 
     # validate_assignment: the CLI's --stop-after is set after load and must hit the same checks.
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -203,6 +220,7 @@ class GenerationCfg(_Section):
     model_picked: dict[str, int] = Field(default_factory=dict)
     code_depth: dict[str, int] = Field(default_factory=dict)
     subject: str | None = None
+    shares_given: dict[str, SharesGivenCfg] = Field(default_factory=dict)
     complexity_ratio: float = Field(0.3, ge=0.0, le=1.0)
     critic: bool = True
     max_refine_attempts: int = Field(2, ge=0)
@@ -239,6 +257,13 @@ class GenerationCfg(_Section):
         # Situations are listed per code-sampled subject node, so the subject cannot be model-picked.
         if self.subject is not None and self.subject in self.model_picked:
             raise ValueError(f"generation.subject {self.subject!r} is also in generation.model_picked; the subject must be code-sampled.")
+        # A dependent factor is drawn after the one it depends on, in the order listed, and only code can draw it.
+        drawn_later = list(self.shares_given)
+        for position, (name, rule) in enumerate(self.shares_given.items()):
+            if name in self.model_picked or rule.given in self.model_picked:
+                raise ValueError(f"generation.shares_given.{name}: both factors must be sampled by code, not listed in generation.model_picked.")
+            if rule.given in drawn_later[position:]:
+                raise ValueError(f"generation.shares_given.{name} depends on {rule.given!r}, which must be another factor, listed before it if it is dependent too.")
         return self
 
 

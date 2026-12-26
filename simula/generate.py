@@ -16,6 +16,8 @@ from .models import ModelRouter
 from .data_models import TaskType
 from .prompts import mix_text
 from .taxonomy import (
+    _norm_segment,
+    apply_shares_given,
     build_strategies,
     choose_strategy,
     find_option,
@@ -188,6 +190,14 @@ def _check_picked_factors(cfg: Config, taxonomy: dict[str, Any]) -> None:
     subject = subject_factor(cfg, taxonomy)
     if subject is not None and subject not in names:
         raise ValueError(f"generation.subject names factor {subject!r}, which is not in the taxonomy (factors: {names}).")
+    # A misspelled branch would silently keep (or lose) its share, so every name in shares_given must be a real one.
+    branches = {factor["name"]: {_norm_segment(child["name"]) for child in factor.get("children", [])} for factor in taxonomy.get("factors", [])}
+    for name, rule in cfg.generation.shares_given.items():
+        if missing := [factor for factor in (name, rule.given) if factor not in branches]:
+            raise ValueError(f"generation.shares_given names {missing}, which are not in the taxonomy (factors: {names}).")
+        unknown = [key for key in rule.shares if _norm_segment(key) not in branches[rule.given]] + [key for row in rule.shares.values() for key in row if _norm_segment(key) not in branches[name]]
+        if unknown:
+            raise ValueError(f"generation.shares_given.{name}: no such top-level branch: {sorted(set(unknown))}.")
 
 
 # Subject and situations (generation.subject). The subject is the factor that says what a record is about. Each of its
@@ -294,8 +304,8 @@ def _report_strategy_skew(cfg: Config, taxonomy: dict[str, Any], strategies: lis
             counts = drawn.setdefault(entry["factor"], {})
             counts[branch] = counts.get(branch, 0) + 1
     for factor, counts in drawn.items():
-        if factor in cfg.generation.model_picked:
-            continue
+        if factor in cfg.generation.model_picked or factor in cfg.generation.shares_given:
+            continue  # its shares are set per branch of another factor, not by the tree
         total = sum(counts.values())
         shares = [(option["name"], counts.get(option["name"], 0) / total, option["share"]) for option in level_options(taxonomy, factor, 1)]
         off = [f"{name} {actual:.0%} of mixes (tree weight {share:.0%})" for name, actual, share in shares if abs(actual - share) > SKEW_TOLERANCE]
@@ -313,6 +323,8 @@ def _sample_lineage(cfg: Config, taxonomy: dict[str, Any], strategies: list[dict
     strategy = choose_strategy(strategies, rng)
     mix = sample_mix(taxonomy, strategy, rng, cfg.generation.code_depth)
     harder = [rng.random() < cfg.generation.complexity_ratio for _ in range(count)]
+    if cfg.generation.shares_given:
+        mix = apply_shares_given(taxonomy, strategy, mix, cfg.generation.shares_given, f"{cfg.seed + mix_id}", cfg.generation.code_depth)
     return {"strategy_id": strategy.get("id", "general"), "taxonomy_mix": mix, "harder": harder}
 
 
@@ -431,6 +443,7 @@ def _run_fingerprint(cfg: Config, taxonomy: dict[str, Any], strategies: list[dic
         "model_picked": generation.model_picked,
         "code_depth": generation.code_depth,
         "subject": generation.subject,
+        **({"shares_given": {name: rule.model_dump() for name, rule in generation.shares_given.items()}} if generation.shares_given else {}),
         "complexity_ratio": generation.complexity_ratio,
         "critic": generation.critic,
         "max_refine_attempts": generation.max_refine_attempts,
