@@ -35,6 +35,7 @@ class TaskType(StrEnum):
     NODE_ASSIGN = "node_assign"
     SUBJECT = "subject"
     SITUATIONS = "situations"
+    BLIND_READ = "blind_read"
 
 
 # Decoding params known to numeric validation (unknown params still pass through to extra_body).
@@ -188,7 +189,9 @@ class GenerationCfg(_Section):
     factor's tree (exact shares there); the writer chooses the specifics beneath. subject names the factor
     that says what a record is about ("auto" lets the model pick it once the tree is built): each of its nodes gets
     a list of situations, one per record, and batches hold one node, so records sharing a node are about different
-    concrete things. critic=False accepts every schema-valid record."""
+    concrete things. complexify_check lists record fields ("labels.category") whose values must survive complexify: a reader
+    that does not see them fills them in from the harder record, and a miss is rewritten once more, then dropped for the
+    record as it was. critic=False accepts every schema-valid record."""
 
     # validate_assignment: the CLI's --stop-after is set after load and must hit the same checks.
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -204,6 +207,7 @@ class GenerationCfg(_Section):
     code_depth: dict[str, int] = Field(default_factory=dict)
     subject: str | None = None
     complexity_ratio: float = Field(0.3, ge=0.0, le=1.0)
+    complexify_check: list[str] = Field(default_factory=list)
     critic: bool = True
     max_refine_attempts: int = Field(2, ge=0)
     concurrency: int = Field(4, gt=0)
@@ -239,6 +243,8 @@ class GenerationCfg(_Section):
         # Situations are listed per code-sampled subject node, so the subject cannot be model-picked.
         if self.subject is not None and self.subject in self.model_picked:
             raise ValueError(f"generation.subject {self.subject!r} is also in generation.model_picked; the subject must be code-sampled.")
+        if self.complexify_check and self.meta_prompts:
+            raise ValueError("generation.complexify_check requires generation.meta_prompts: false (only that path complexifies a written record).")
         return self
 
 

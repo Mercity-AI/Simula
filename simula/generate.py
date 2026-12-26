@@ -188,6 +188,11 @@ def _check_picked_factors(cfg: Config, taxonomy: dict[str, Any]) -> None:
     subject = subject_factor(cfg, taxonomy)
     if subject is not None and subject not in names:
         raise ValueError(f"generation.subject names factor {subject!r}, which is not in the taxonomy (factors: {names}).")
+    for field in cfg.generation.complexify_check:
+        try:
+            _field_schema(cfg.schema or {}, field)
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"generation.complexify_check names {field!r}, which is not a field of the schema.") from exc
 
 
 # Subject and situations (generation.subject). The subject is the factor that says what a record is about. Each of its
@@ -432,6 +437,7 @@ def _run_fingerprint(cfg: Config, taxonomy: dict[str, Any], strategies: list[dic
         "code_depth": generation.code_depth,
         "subject": generation.subject,
         "complexity_ratio": generation.complexity_ratio,
+        **({"complexify_check": generation.complexify_check} if generation.complexify_check else {}),
         "critic": generation.critic,
         "max_refine_attempts": generation.max_refine_attempts,
         "sampling": cfg.data.get("sampling"),
@@ -559,7 +565,10 @@ async def _combined_batch(
     written, missing_reason = await _send_batch(cfg, router, cfg.prompts.combined_batch_prompt(cfg.description, cfg.schema, items, choices))
     async def finish(meta_row: dict[str, Any], item: dict[str, Any] | None) -> dict[str, Any]:
         _record_plan(meta_row, item, choices, taxonomy)
-        if item is not None and meta_row["complexified"]:
+        if item is not None and meta_row["complexified"] and cfg.generation.complexify_check:
+            if row := await _checked_complexify(cfg, router, meta_row, item):
+                return row
+        elif item is not None and meta_row["complexified"]:
             item = await _complexify_record(cfg, router, meta_row, item)
         return await _finish_item(cfg, router, meta_row, item, missing_reason)
 
@@ -589,6 +598,65 @@ async def _complexify_record(cfg: Config, router: ModelRouter, meta_row: dict[st
         pass
     meta_row["complexified"] = False
     return item
+
+
+async def _checked_complexify(cfg: Config, router: ModelRouter, meta_row: dict[str, Any], item: dict[str, Any]) -> dict[str, Any] | None:
+    """Complexify with a check (generation.complexify_check): returns the finished row, or None when the record should go on as
+    it was written, no longer marked complexified.
+
+    The top-level property holding a checked field is taken from the original record and hidden from the reader, who fills the
+    fields in from the rest. A miss is rewritten once with the reason. A rewrite that passes goes to a critic that is told about
+    it; an edit of that critic is kept only if the reader still reaches the same values.
+    """
+    original, fields = item.get("record"), cfg.generation.complexify_check
+    holders = {field.split(".")[0] for field in fields}
+    tries = 0
+    try:
+        if not validate_record(cfg.schema, original, validator=cfg.validator)[0]:
+            raise ValueError("the record as written is not valid")
+        keep = {field: _field(original, field) for field in fields}
+        schemas = {field: _field_schema(cfg.schema, field) for field in fields}
+
+        async def misses(record: dict[str, Any]) -> str:
+            shown = {key: value for key, value in record.items() if key not in holders}
+            reply = await router.complete_json("critic", cfg.prompts.blind_read_prompt(cfg.description, schemas, shown), system=cfg.prompts.SYSTEM_JSON, task=TaskType.BLIND_READ)
+            read = reply.get("fields") if isinstance(reply.get("fields"), dict) else {}
+            return "; ".join(f"{field} read as {read.get(field)!r} instead of {value!r}" for field, value in keep.items() if read.get(field) != value)
+
+        attempt, miss = None, ""
+        for tries in (1, 2):
+            prompt = cfg.prompts.complexify_checked_prompt(cfg.description, cfg.schema, meta_row["meta_prompt"], original, keep, attempt, miss)
+            reply = await router.complete_json("bulk", prompt, system=cfg.prompts.SYSTEM_JSON, task=TaskType.COMPLEXIFY)
+            harder = {**(reply.get("record") or {}), **{key: original[key] for key in holders}}
+            if not validate_record(cfg.schema, harder, validator=cfg.validator)[0]:
+                continue
+            attempt, miss = harder, await misses(harder)
+            if miss:
+                continue
+            record, verdicts, critic = harder, [], "off"
+            if cfg.generation.critic:
+                edited, accepted, _, verdicts = await _critic_loop(cfg, router, meta_row["meta_prompt"], harder, cfg.prompts.critique_hardened_prompt)
+                critic = "left alone" if edited == harder else "edit dropped"
+                if edited != harder and accepted and validate_record(cfg.schema, edited, validator=cfg.validator)[0] and not await misses(edited):
+                    record, critic = edited, "edited"
+            row = _build_row(cfg, router, meta_row, record=record, schema_valid=True, accepted=True, rejection_reason=None, critic_verdicts=verdicts)
+            return {**row, "complexify_check": {"tries": tries, "critic": critic}}
+    except Exception:  # noqa: BLE001 - like complexify itself: a failed step keeps the record as written.
+        pass
+    meta_row["complexified"] = False
+    return None
+
+
+def _field(record: dict[str, Any], path: str) -> Any:
+    for key in path.split("."):
+        record = record[key]
+    return record
+
+
+def _field_schema(schema: dict[str, Any], path: str) -> dict[str, Any]:
+    for key in path.split("."):
+        schema = schema["properties"][key]
+    return schema
 
 
 def _record_plan(meta_row: dict[str, Any], item: dict[str, Any] | None, choices: list[dict[str, Any]], taxonomy: dict[str, Any]) -> None:
@@ -785,6 +853,7 @@ async def _critic_loop(
     router: ModelRouter,
     meta_prompt: str,
     record: Any,
+    critique_prompt: Any = None,  # another critic prompt than cfg.prompts.critique_prompt (complexify_check)
 ) -> tuple[Any, bool, str | None, list[dict[str, Any]]]:
     """Critique, refine, and critique again, at most max_refine_attempts refines; shared by JSON and text.
 
@@ -801,7 +870,7 @@ async def _critic_loop(
         prompt = (
             cfg.prompts.critique_text_prompt(cfg.description, meta_prompt, str(current))
             if schema_free
-            else cfg.prompts.critique_prompt(cfg.description, cfg.schema, meta_prompt, current)
+            else (critique_prompt or cfg.prompts.critique_prompt)(cfg.description, cfg.schema, meta_prompt, current)
         )
         return await router.complete_json("critic", prompt, system=cfg.prompts.SYSTEM_JSON, task=TaskType.SEMANTIC_CRITIC)
 
