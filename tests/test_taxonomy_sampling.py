@@ -232,3 +232,57 @@ def test_shares_given_rejects_unknown_names_and_cycles(tmp_path) -> None:
     for bad in ({"urgency": {"given": "urgency", "shares": {"low": {"low": 1}}}}, {"urgency": {"given": "kind", "shares": {"bug": {"low": 0}}}}):
         with pytest.raises(ValueError, match="shares_given"):
             _given_cfg(tmp_path, shares_given=bad)
+# --- generation.stratified: even draws in blocks ---
+
+def _strat_tree() -> dict:
+    def factor(name: str, weights: dict[str, float], leaves: int = 1) -> dict:
+        kids = [_node(b, [name, b], [_node(f"{b}{i}", [name, b, f"{b}{i}"]) for i in range(leaves)] if leaves > 1 else None, w) for b, w in weights.items()]
+        return _node(name, [name], kids)
+    return {"factors": [factor("kind", {"bug": 1, "idea": 1, "bill": 1, "help": 1}, 3), factor("urgency", {"low": 0.3, "medium": 0.35, "high": 0.25, "urgent": 0.1}),
+                        factor("tone", {"calm": 0.55, "cross": 0.3, "angry": 0.15})]}
+
+
+def _block(strategies: list[dict] | None = None, seed: str = "7:0") -> list[dict]:
+    from simula.taxonomy import stratified_block
+
+    return stratified_block(_strat_tree(), strategies or [{"id": "s", "taxonomy_roots": ["kind", "urgency", "tone"]}], seed)
+
+
+def _count(block: list[dict], **want: str) -> int:
+    pos = {"kind": 0, "urgency": 1, "tone": 2}
+    return sum(all(row["mix"][pos[f]]["path"][1] == v for f, v in want.items()) for row in block)
+
+
+def test_stratified_shares_are_nearly_exact_alone_and_within_groups() -> None:
+    for seed in ("7:0", "7:1", "9:0"):
+        block = _block(seed=seed)
+        assert len(block) == 500
+        for name, share in {"low": 0.3, "medium": 0.35, "high": 0.25, "urgent": 0.1}.items():
+            assert abs(_count(block, urgency=name) - 500 * share) <= 4
+            for kind in ("bug", "idea", "bill", "help"):  # 125 mixes each: independent draws are off by 5 or more half the time
+                assert abs(_count(block, kind=kind, urgency=name) - 125 * share) <= 4
+        assert abs(sum(row["coins"][0] < 0.2 for row in block) - 100) <= 4
+
+
+def test_stratified_keeps_never_combine_and_the_shares() -> None:
+    rule = [{"id": "s", "taxonomy_roots": ["kind", "urgency", "tone"], "never_combine": [["kind/idea", "urgency/urgent"], ["kind/help", "urgency/urgent"]]}]
+    block = _block(rule)
+    assert _count(block, kind="idea", urgency="urgent") == _count(block, kind="help", urgency="urgent") == 0
+    assert abs(_count(block, urgency="urgent") - 50) <= 4 and abs(_count(block, kind="idea") - 125) <= 4
+
+
+def test_stratified_follows_strategy_weights_and_roots() -> None:
+    lanes = [{"id": "all", "taxonomy_roots": ["kind"], "weight": 0.75}, {"id": "cross", "taxonomy_roots": ["tone/cross", "tone/angry"], "weight": 0.25}]
+    block = _block(lanes)
+    lane = [row for row in block if row["strategy"]["id"] == "cross"]
+    assert abs(len(lane) - 125) <= 2 and _count(lane, tone="calm") == 0 and abs(_count(lane, tone="cross") - len(lane) * 2 / 3) <= 3
+
+
+def test_stratified_plan_does_not_depend_on_the_run_size(tmp_path) -> None:
+    from tests.test_pipeline import _gen, write_config
+    from simula.config import load_config
+    from simula.generate import _sample_lineage
+
+    tree, strategies = _strat_tree(), [{"id": "s", "taxonomy_roots": ["kind"]}]
+    small, big = (load_config(write_config(tmp_path, _gen({"meta_prompts": False, "stratified": True, "target_size": n}))) for n in (10, 5000))
+    assert [_sample_lineage(small, tree, strategies, i, 1) for i in (0, 9, 499, 500)] == [_sample_lineage(big, tree, strategies, i, 1) for i in (0, 9, 499, 500)]

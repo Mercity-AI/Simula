@@ -27,6 +27,8 @@ from .taxonomy import (
     restricting_strategies,
     sample_mix,
     situation_factors,
+    STRATIFIED_BLOCK,
+    stratified_block,
     subject_factor,
 )
 from .utils import (
@@ -337,6 +339,11 @@ def _sample_lineage(cfg: Config, taxonomy: dict[str, Any], strategies: list[dict
     # All generation randomness lives here: the strategy pick, the mix, then one complexify coin per
     # attempt sharing the mix (spent on the meta-prompt, or on the record on the combined path). Seeded per mix (seed + mix_id), so reruns and resumes redraw identical
     # lineage; record/critic calls stay rng-free.
+    if cfg.generation.stratified:
+        block, position = divmod(mix_id, STRATIFIED_BLOCK)
+        planned = _planned_block(cfg, taxonomy, strategies, block, count)[position]
+        return {"strategy_id": planned["strategy"].get("id", "general"), "taxonomy_mix": [dict(entry) for entry in planned["mix"]],
+                "harder": [coin < cfg.generation.complexity_ratio for coin in planned["coins"]]}
     rng = random.Random(cfg.seed + mix_id)
     strategy = choose_strategy(strategies, rng)
     mix = sample_mix(taxonomy, strategy, rng, cfg.generation.code_depth)
@@ -344,6 +351,18 @@ def _sample_lineage(cfg: Config, taxonomy: dict[str, Any], strategies: list[dict
     if cfg.generation.shares_given:
         mix = apply_shares_given(taxonomy, strategy, mix, cfg.generation.shares_given, f"{cfg.seed + mix_id}", cfg.generation.code_depth)
     return {"strategy_id": strategy.get("id", "general"), "taxonomy_mix": mix, "harder": harder}
+
+
+_BLOCKS: dict[tuple[Any, ...], tuple[Any, ...]] = {}  # planned blocks of this process; the tree and strategies are kept with them so ids stay valid
+
+
+def _planned_block(cfg: Config, taxonomy: dict[str, Any], strategies: list[dict[str, Any]], block: int, coins: int) -> list[dict[str, Any]]:
+    # A block depends only on the seed, the design and its number, so a resumed or grown run plans the same mixes again.
+    key = (id(cfg), id(taxonomy), id(strategies), block, coins)
+    if key not in _BLOCKS:
+        plan = stratified_block(taxonomy, strategies, f"{cfg.seed}:{block}", cfg.generation.code_depth, coins)
+        _BLOCKS[key] = (plan, cfg, taxonomy, strategies)
+    return _BLOCKS[key][0]
 
 
 async def _build_meta_prompts(
@@ -463,6 +482,7 @@ def _run_fingerprint(cfg: Config, taxonomy: dict[str, Any], strategies: list[dic
         "subject": generation.subject,
         **({"situation_sees": generation.situation_sees} if generation.situation_sees else {}),  # absent when off: older runs still resume
         **({"shares_given": {name: rule.model_dump() for name, rule in generation.shares_given.items()}} if generation.shares_given else {}),
+        **({"stratified": True} if generation.stratified else {}),
         "complexity_ratio": generation.complexity_ratio,
         "critic": generation.critic,
         "max_refine_attempts": generation.max_refine_attempts,

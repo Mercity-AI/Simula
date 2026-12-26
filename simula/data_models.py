@@ -207,7 +207,9 @@ class GenerationCfg(_Section):
     a list of situations, one per record, and batches hold one node, so records sharing a node are about different
     concrete things. situation_sees names the factors whose sampled nodes the situation listing is shown, so what happened
     fits them ("all" = every sampled factor; "auto" = the model names, once per tree, those that change what happened). shares_given {factor: {given, shares}} draws a factor's top-level branch from shares that depend on the
-    branch drawn for another factor, instead of independently. critic=False accepts every schema-valid record."""
+    branch drawn for another factor, instead of independently. stratified spreads the draws evenly instead of making each one on its own: in every block of 500 mixes
+    each branch gets its share almost exactly, alone and within the branches of the factors before it.
+    critic=False accepts every schema-valid record."""
 
     # validate_assignment: the CLI's --stop-after is set after load and must hit the same checks.
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -224,6 +226,7 @@ class GenerationCfg(_Section):
     subject: str | None = None
     situation_sees: list[str] | Literal["all", "auto"] = Field(default_factory=list)
     shares_given: dict[str, SharesGivenCfg] = Field(default_factory=dict)
+    stratified: bool = False
     complexity_ratio: float = Field(0.3, ge=0.0, le=1.0)
     critic: bool = True
     max_refine_attempts: int = Field(2, ge=0)

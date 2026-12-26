@@ -263,6 +263,97 @@ def apply_shares_given(
         if not _mix_violates(redrawn, pairs):
             return redrawn
     raise ValueError(f"generation.shares_given and the never_combine rules of strategy {strategy.get('id', '?')!r} cannot both hold.")
+STRATIFIED_BLOCK = 500  # mixes planned together; a run can grow without changing the blocks it already has
+_GOLDEN = (5**0.5 - 1) / 2
+
+
+def stratified_block(
+    taxonomy: dict[str, Any], strategies: list[dict[str, Any]], seed: str, code_depth: dict[str, int] | None = None, coins: int = 1
+) -> list[dict[str, Any]]:
+    """Plan one block of mixes with even shares (generation.stratified): [{"strategy", "mix", "coins"}], coins being numbers in
+    [0, 1) for the complexify share, spread the same way.
+
+    Every choice (the strategy, then each factor's leaf in tree order, then the coins) turns a number in [0, 1) into an option
+    by cumulative share. Independent numbers would give today's draws. Here the block is sorted by the choices already made and
+    the numbers step through [0, 1) by the golden ratio along that order, which keeps any run of neighbours evenly spread: so
+    each option gets its share over the block, and also inside each group that shares earlier choices, as far as its size allows.
+    A mix that breaks never_combine trades one factor's node with another mix of its strategy, which keeps every share; only
+    when no trade works is it drawn again on its own.
+    """
+    rng = random.Random(seed)
+    size = range(STRATIFIED_BLOCK)
+
+    def spread(keys: list[tuple[int, ...]]) -> list[float]:
+        start, numbers = rng.random(), [0.0] * len(keys)
+        for step, index in enumerate(sorted(size, key=lambda i: (keys[i], rng.random()))):
+            numbers[index] = (start + step * _GOLDEN) % 1.0
+        return numbers
+
+    def choose(shares: list[float], number: float) -> int:
+        total, reached = sum(shares), 0.0
+        for position, share in enumerate(shares):
+            reached += share / total
+            if number < reached and share > 0:
+                return position
+        return max(position for position, share in enumerate(shares) if share > 0)  # rounding at the top end
+
+    weights = [max(0.0, float(strategy.get("weight", 1.0))) for strategy in strategies]
+    keys: list[tuple[int, ...]] = [(choose(weights, number),) for number in spread([()] * STRATIFIED_BLOCK)]
+    picked: list[dict[str, dict[str, Any]]] = [{} for _ in size]
+    for factor in taxonomy["factors"]:
+        leaves = {s: _leaf_shares(factor, strategies[s].get("taxonomy_roots") or []) for s in {key[0] for key in keys}}
+        for index, number in enumerate(spread(keys)):
+            options = leaves[keys[index][0]]
+            position = choose([share for _, share in options], number)
+            picked[index][factor["name"]] = options[position][0]
+            keys[index] = (*keys[index], position)
+    flips = [spread(keys) for _ in range(coins)]
+
+    factors = {factor["name"]: factor for factor in taxonomy["factors"]}
+    entry = lambda name, node: _mix_entry(factors[name], _at_level(factors[name], node, (code_depth or {}).get(name)))  # noqa: E731
+    rules = [_never_combine_rules(strategy) for strategy in strategies]
+    breaks = lambda index: _mix_violates([_mix_entry(factors[name], node) for name, node in picked[index].items()], rules[keys[index][0]])  # noqa: E731
+    redrawn: dict[int, list[dict[str, Any]]] = {}
+    for index in size:
+        if breaks(index) and not _trade(index, picked, keys, breaks, rng):
+            redrawn[index] = sample_mix(taxonomy, strategies[keys[index][0]], rng, code_depth)
+    return [{"strategy": strategies[keys[index][0]], "mix": redrawn.get(index) or [entry(name, node) for name, node in picked[index].items()],
+             "coins": [flip[index] for flip in flips]} for index in size]
+
+
+def _trade(index: int, picked: list[dict[str, dict[str, Any]]], keys: list[tuple[int, ...]], breaks: Any, rng: random.Random) -> bool:
+    # Swap one factor's node with a mix of the same strategy so that neither breaks a rule. The later factors go first: the
+    # first ones are usually what the record is about.
+    others = [other for other in range(len(picked)) if keys[other][0] == keys[index][0] and other != index]
+    rng.shuffle(others)
+    for name in reversed(picked[index]):
+        for other in others:
+            picked[index][name], picked[other][name] = picked[other][name], picked[index][name]
+            if not breaks(index) and not breaks(other):
+                return True
+            picked[index][name], picked[other][name] = picked[other][name], picked[index][name]
+    return False
+
+
+def _leaf_shares(factor: dict[str, Any], roots: list[str]) -> list[tuple[dict[str, Any], float]]:
+    """The leaves a strategy can draw for this factor, in tree order, each with the probability the weighted walk gives it."""
+    leaves: list[tuple[dict[str, Any], float]] = []
+
+    def descend(node: dict[str, Any], share: float) -> None:
+        children = node.get("children") or []
+        if not children:
+            leaves.append((node, share))
+            return
+        weights = [_node_weight(child) for child in children]
+        weights = weights if sum(weights) > 0 else [1.0] * len(children)
+        for child, weight in zip(children, weights):
+            descend(child, share * weight / sum(weights))
+
+    starts = _strategy_starts(factor, roots) or [factor]
+    weights = [_node_weight(node) for node in starts] if len(starts) > 1 else [1.0]
+    for node, weight in zip(starts, weights if sum(weights) > 0 else [1.0] * len(starts)):
+        descend(node, weight)
+    return leaves
 
 
 def _mix_entry(factor: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
@@ -480,6 +571,14 @@ def _strategy_node_for_factor(factor: dict[str, Any], roots: list[str], rng: ran
     deeper root must exactly name an existing node path and samples that node's subtree. Roots that
     match no path (or belong to another factor) contribute nothing here, so the caller can fall back.
     """
+    starts = _strategy_starts(factor, roots)
+    if not starts:
+        return None
+    return _sample_descendant(starts[0] if starts[0] is factor else _weighted_pick(starts, rng), rng)
+
+
+def _strategy_starts(factor: dict[str, Any], roots: list[str]) -> list[dict[str, Any]]:
+    # The nodes a strategy's roots allow the walk to start from: the factor itself, or the subtrees named (none = no match).
     factor_key = _path_key([factor["name"]])
     subtree_roots: list[tuple[str, ...]] = []
 
@@ -489,21 +588,11 @@ def _strategy_node_for_factor(factor: dict[str, Any], roots: list[str], rng: ran
         if not root_key or root_key[0] != factor_key[0]:
             continue
         if root_key == factor_key:
-            return _sample_descendant(factor, rng)
+            return [factor]
         subtree_roots.append(root_key)
 
-    if not subtree_roots:
-        return None
-
     # Deeper strategy roots must exactly name an existing node path.
-    candidates = [
-        node
-        for node in walk_nodes(factor)
-        if _path_key(node.get("path", [node["name"]])) in subtree_roots
-    ]
-    if not candidates:
-        return None
-    return _sample_descendant(_weighted_pick(candidates, rng), rng)
+    return [node for node in walk_nodes(factor) if _path_key(node.get("path", [node["name"]])) in subtree_roots]
 
 
 def _root_key(root: str) -> tuple[str, ...]:
