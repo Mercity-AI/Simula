@@ -263,30 +263,29 @@ async def _write_situations(cfg: Config, router: ModelRouter, nodes: SubjectNode
         rows = []
         for start in range(0, len(missing), SITUATIONS_PER_CALL):
             chunk = missing[start : start + SITUATIONS_PER_CALL]
-            if shown:
-                prompt = cfg.prompts.situations_for_mixes_prompt(cfg.description, entry, [shown[index] for index in chunk], listed[-SITUATIONS_SHOWN:])
-            else:
-                prompt = cfg.prompts.situations_prompt(cfg.description, entry, len(chunk), listed[-SITUATIONS_SHOWN:])
-            written: list[str] = []
-            retried = False
-            for _ in range(2):  # a malformed reply loses the whole chunk, so ask once more
+            written: dict[int, str] = {}  # attempt index -> situation
+            for _ in range(2):  # a malformed reply loses the whole chunk, so ask once more (for what is still missing)
+                asked = [index for index in chunk if index not in written]
+                if shown:
+                    prompt = cfg.prompts.situations_for_mixes_prompt(cfg.description, entry, [shown[index] for index in asked], [*listed, *written.values()][-SITUATIONS_SHOWN:])
+                else:
+                    prompt = cfg.prompts.situations_prompt(cfg.description, entry, len(chunk), listed[-SITUATIONS_SHOWN:])
                 try:
                     async with limiter:
                         response = await router.complete_json("bulk", prompt, system=cfg.prompts.SYSTEM_JSON, task=TaskType.SITUATIONS)
-                    if shown:  # by number; a gap leaves that attempt without a situation instead of shifting the rest
-                        numbered = {int(row["n"]): str(row["situation"]).strip() for row in response["situations"]}
-                        written = [numbered.get(number, "") for number in range(1, len(chunk) + 1)]
-                        if not all(written) and not retried:
-                            retried = True
-                            written = []
+                    if shown:  # by number, so a skipped one leaves a gap instead of shifting the rest onto other records
+                        for row in response["situations"]:
+                            if 1 <= int(row["n"]) <= len(asked) and str(row["situation"]).strip():
+                                written[asked[int(row["n"]) - 1]] = str(row["situation"]).strip()
                     else:
-                        written = [text.strip() for text in response.get("situations") or [] if isinstance(text, str) and text.strip()]
+                        texts = [text.strip() for text in response.get("situations") or [] if isinstance(text, str) and text.strip()]
+                        written = dict(zip(chunk, texts))
                 except Exception:  # noqa: BLE001 - a call that fails twice leaves its attempts to their mixes
                     continue
-                if written:
+                if written and (not shown or len(written) == len(chunk)):
                     break
-            rows.extend({"attempt_index": index, "subject": list(key), "situation": situation} for index, situation in zip(chunk, written) if situation)
-            listed.extend(situation for situation in written[: len(chunk)] if situation)
+            rows.extend({"attempt_index": index, "subject": list(key), "situation": situation} for index, situation in written.items())
+            listed.extend(written.values())
         return rows
 
     async with asyncio.TaskGroup() as tg:

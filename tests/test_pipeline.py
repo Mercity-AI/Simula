@@ -999,19 +999,25 @@ def test_situation_sees_off_keeps_the_old_listing(tmp_path: Path) -> None:
     assert "situation_factors" not in router.tasks and not any("- difficulty: " in prompt for prompt in prompts)
 
 
-def test_a_numbering_gap_costs_one_situation_not_the_order(tmp_path: Path) -> None:
+@pytest.mark.parametrize("second,filled", [([{"n": 1, "situation": "two"}], {5: "two"}), ([], {})])
+def test_a_numbering_gap_is_asked_for_again_and_never_shifts_the_rest(tmp_path: Path, second: list, filled: dict) -> None:
     import simula.generate as G
 
     class Gap(_Recording):
+        second: list = []
+
         async def complete(self, role, prompt, system, task="unknown"):  # type: ignore[override]
             if str(task) == "situations":
-                return json.dumps({"situations": [{"n": 1, "situation": "one"}, {"n": 3, "situation": "three"}]})
+                count = int(prompt.split("List ")[1].split(" ")[0])  # three records first, then only the one that was skipped
+                return json.dumps({"situations": [{"n": 1, "situation": "one"}, {"n": 3, "situation": "three"}] if count == 3 else self.second})
             return await super().complete(role, prompt, system, task=task)
 
     cfg = load_config(write_config(tmp_path, _gen({"meta_prompts": False, "subject": "topic", "situation_sees": ["difficulty"]})))
     nodes = {("topic", "alpha"): ({"factor": "topic", "node": "alpha", "path": ["topic", "alpha"]}, [4, 5, 6])}
     mix = [{"factor": "difficulty", "node": "beta", "path": ["difficulty", "beta"]}]
-    assert asyncio.run(G._write_situations(cfg, Gap(cfg.data), nodes, {4: mix, 5: mix, 6: mix})) == {4: "one", 6: "three"}
+    router = Gap(cfg.data)
+    router.second = second
+    assert asyncio.run(G._write_situations(cfg, router, nodes, {4: mix, 5: mix, 6: mix})) == {4: "one", 6: "three", **filled}
 
 
 def test_situation_sees_auto_is_judged_once_and_can_be_edited(tmp_path: Path) -> None:
