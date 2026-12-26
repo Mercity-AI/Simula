@@ -11,7 +11,7 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -35,6 +35,7 @@ class TaskType(StrEnum):
     NODE_ASSIGN = "node_assign"
     SUBJECT = "subject"
     SITUATIONS = "situations"
+    SITUATION_FACTORS = "situation_factors"
 
 
 # Decoding params known to numeric validation (unknown params still pass through to extra_body).
@@ -188,7 +189,9 @@ class GenerationCfg(_Section):
     factor's tree (exact shares there); the writer chooses the specifics beneath. subject names the factor
     that says what a record is about ("auto" lets the model pick it once the tree is built): each of its nodes gets
     a list of situations, one per record, and batches hold one node, so records sharing a node are about different
-    concrete things. critic=False accepts every schema-valid record."""
+    concrete things. situation_sees names the factors whose sampled nodes the situation listing is shown, so what happened
+    fits them ("all" = every sampled factor; "auto" = the model names, once per tree, those that change what happened).
+    critic=False accepts every schema-valid record."""
 
     # validate_assignment: the CLI's --stop-after is set after load and must hit the same checks.
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -203,6 +206,7 @@ class GenerationCfg(_Section):
     model_picked: dict[str, int] = Field(default_factory=dict)
     code_depth: dict[str, int] = Field(default_factory=dict)
     subject: str | None = None
+    situation_sees: list[str] | Literal["all", "auto"] = Field(default_factory=list)
     complexity_ratio: float = Field(0.3, ge=0.0, le=1.0)
     critic: bool = True
     max_refine_attempts: int = Field(2, ge=0)
@@ -239,6 +243,12 @@ class GenerationCfg(_Section):
         # Situations are listed per code-sampled subject node, so the subject cannot be model-picked.
         if self.subject is not None and self.subject in self.model_picked:
             raise ValueError(f"generation.subject {self.subject!r} is also in generation.model_picked; the subject must be code-sampled.")
+        if self.situation_sees and self.subject is None:
+            raise ValueError("generation.situation_sees requires generation.subject (without it no situations are listed).")
+        if self.situation_sees and self.meta_prompts:
+            raise ValueError("generation.situation_sees requires generation.meta_prompts: false (meta-prompts already see the whole mix).")
+        if isinstance(self.situation_sees, list) and (both := sorted(set(self.situation_sees) & set(self.model_picked))):
+            raise ValueError(f"generation.situation_sees names {both}, which the writer picks later (generation.model_picked).")
         return self
 
 

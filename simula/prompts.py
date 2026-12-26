@@ -64,6 +64,14 @@ REVISE_RULE = (
 )
 
 
+# Situations written for known ingredients (generation.situation_sees): the ingredients must show in the facts, and a listing
+# that sees them tends to announce them instead ("an urgent request", "an annoyed customer").
+SITUATION_FACTS_RULE = (
+    "Give only the facts. Never name an ingredient or its value, judge the case (how serious, urgent, easy or hard it is), "
+    "or describe wording, mood or format: those belong to the record's writer."
+)
+
+
 class PromptSet:
     def __init__(self, module: ModuleType | None = None, module_path: Path | None = None):
         self.module = module
@@ -349,6 +357,63 @@ List {count} distinct situations that a record about this subject could be about
 
 Return JSON:
 {{"situations": ["..."]}}
+""".strip()
+
+
+def situations_for_mixes_prompt(description: str, node: dict[str, Any], mixes: list[list[dict[str, Any]]], existing: list[str]) -> str:
+    # generation.situation_sees: the same listing, but each situation is for one record whose drawn nodes (of the factors it must
+    # fit) are known. Numbered both ways, so a situation can never land on another record.
+    path = " > ".join(node.get("path") or [node.get("node", "")])
+    listed = ("\nAlready listed for this subject (do not repeat these or close variants):\n" + "\n".join(f"- {s}" for s in existing)) if existing else ""
+    records = "\n\n".join(f"{number}:\n{mix_text(mix)}" for number, mix in enumerate(mixes, 1))
+    return f"""
+Dataset description:
+{description}
+
+Subject: {path}{f" — {node['description']}" if node.get("description") else ""}
+
+List {len(mixes)} distinct situations that a record about this subject could be about, one sentence each: one for each numbered
+record below, whose ingredients are already decided.
+- A situation is one specific case of the subject, clear enough that two writers given it would write about the same
+  thing: what it is or what happened, to what, in what circumstances. It is neither a category of cases nor a
+  finished record.
+- What happens must be a natural case of that record's ingredients: someone who read only the situation should expect
+  them. When an ingredient and the subject pull apart, pick another case of the subject, not an exaggerated one.
+- {SITUATION_FACTS_RULE}
+- Make them substantially different from each other (different objects, causes, circumstances and scales), not
+  rewordings. Two records with different ingredients get different cases, never one case made bigger or smaller.
+- Invent the specifics yourself. Do not anchor on named details from the description or any context given with it
+  (named features, products, people, error codes, numbers, dates).{listed}
+
+Records:
+
+{records}
+
+Return JSON, one situation per number:
+{{"situations": [{{"n": 1, "situation": "..."}}]}}
+""".strip()
+
+
+def situation_factors_prompt(description: str, subject: str | None, factors: list[dict[str, Any]]) -> str:
+    # generation.situation_sees: auto. One call per tree.
+    def line(factor: dict[str, Any]) -> str:
+        children = ", ".join(child["name"] for child in factor.get("children", []))
+        return f"- {factor['name']}: {factor.get('description', '')}" + (f" (branches: {children})" if children else "")
+
+    return f"""
+Dataset description:
+{description}
+
+Every record is built in two steps. First a short situation is written: what the record is about, in one sentence of plain
+facts (its {subject}, and what happened). Then a writer turns the situation into the record.
+Besides {subject}, every record has one sampled node of each of these factors:
+{chr(10).join(line(factor) for factor in factors)}
+
+For each factor, take one record and swap that factor's node for a very different one of its branches. Would the facts of the
+situation have to change for the record to stay believable? Then the situation must be written to fit that factor. Or could the
+same facts be told again in another way (other wording, mood, length, format, or another person telling them)? Then it must not.
+Return JSON, every factor once:
+{{"factors": [{{"name": "...", "reason": "one short sentence", "changes_what_happened": true | false}}]}}
 """.strip()
 
 

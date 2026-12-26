@@ -221,6 +221,12 @@ def fake_complete(prompt: str, counter: int = 0) -> str:
     if "Which one factor is the subject" in prompt:
         # Subject pick (generation.subject: auto): the first factor listed.
         return json.dumps({"subject": re.search(r"^- ([^:\n]+):", prompt, flags=re.MULTILINE).group(1), "reason": "fake"})
+    if '"changes_what_happened"' in prompt:
+        names = re.findall(r"^- ([^:\n]+):", prompt, flags=re.MULTILINE)
+        return json.dumps({"factors": [{"name": name, "reason": "fake", "changes_what_happened": True} for name in names]})
+    if '"n": 1, "situation"' in prompt:
+        count = int(re.search(r"List (\d+) ", prompt).group(1))
+        return json.dumps({"situations": [{"n": i + 1, "situation": f"Situation {counter}-{i}"} for i in range(count)]})
     if '"situations"' in prompt:
         # Situations prompt ("List N distinct ..."): N numbered fake situations.
         count = int(re.search(r"List (\d+) ", prompt).group(1))

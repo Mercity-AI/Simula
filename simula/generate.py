@@ -24,6 +24,7 @@ from .taxonomy import (
     mix_space,
     restricting_strategies,
     sample_mix,
+    situation_factors,
     subject_factor,
 )
 from .utils import (
@@ -127,9 +128,12 @@ async def generate_dataset(cfg: Config, router: ModelRouter, *, resume: bool = T
                 return []
 
         if subject := subject_factor(cfg, taxonomy):
-            nodes = _subject_nodes({index: _mix_of(index) for index in indexes}, subject)
+            mixes = {index: _mix_of(index) for index in indexes}
+            nodes = _subject_nodes(mixes, subject)
             if not cfg.generation.meta_prompts:
-                situations = await _write_situations(cfg, router, nodes)
+                sees = situation_factors(cfg, taxonomy)
+                shown = {index: [entry for entry in mix if entry["factor"] in sees] for index, mix in mixes.items()} if sees else {}
+                situations = await _write_situations(cfg, router, nodes, shown)
         async with asyncio.TaskGroup() as tg:
             tasks = [tg.create_task(_unit(unit)) for unit in _batches(indexes, size, nodes)]
             with track(len(indexes), "Generating", quiet=quiet) as advance:
@@ -188,6 +192,8 @@ def _check_picked_factors(cfg: Config, taxonomy: dict[str, Any]) -> None:
     subject = subject_factor(cfg, taxonomy)
     if subject is not None and subject not in names:
         raise ValueError(f"generation.subject names factor {subject!r}, which is not in the taxonomy (factors: {names}).")
+    if isinstance(cfg.generation.situation_sees, list) and (unknown := [f for f in cfg.generation.situation_sees if f not in names]):
+        raise ValueError(f"generation.situation_sees names {unknown}, which are not in the taxonomy (factors: {names}).")
 
 
 # Subject and situations (generation.subject). The subject is the factor that says what a record is about. Each of its
@@ -218,12 +224,13 @@ def _batches(indexes: list[int], size: int, nodes: SubjectNodes) -> list[list[in
     return [group[start : start + size] for group in groups for start in range(0, len(group), size)]
 
 
-async def _write_situations(cfg: Config, router: ModelRouter, nodes: SubjectNodes) -> dict[int, str]:
+async def _write_situations(cfg: Config, router: ModelRouter, nodes: SubjectNodes, shown: dict[int, list[dict[str, Any]]] | None = None) -> dict[int, str]:
     """One situation per attempt, each used once: every subject node gets a list as long as its attempts. Listing
     calls for one node run one after another (each sees what the node already has, so the list stays distinct); nodes
     run in parallel. Reuse-if-present like the other artifacts: situations.jsonl keeps {attempt_index, subject,
     situation} and only missing attempts are filled. An attempt left without a situation (a short or twice-failed
-    call) is written from its mix alone."""
+    call) is written from its mix alone. shown (generation.situation_sees) holds each attempt's sampled nodes that its situation
+    must fit; the listing then answers by record number."""
     path = artifact_path(cfg.output_dir, "situations")
     situations = {row["attempt_index"]: row["situation"] for row in read_jsonl(path, tolerant=True) if isinstance(row.get("attempt_index"), int)}
     todo = {key: [index for index in members if index not in situations] for key, (_, members) in nodes.items()}
@@ -239,19 +246,30 @@ async def _write_situations(cfg: Config, router: ModelRouter, nodes: SubjectNode
         rows = []
         for start in range(0, len(missing), SITUATIONS_PER_CALL):
             chunk = missing[start : start + SITUATIONS_PER_CALL]
-            prompt = cfg.prompts.situations_prompt(cfg.description, entry, len(chunk), listed[-SITUATIONS_SHOWN:])
+            if shown:
+                prompt = cfg.prompts.situations_for_mixes_prompt(cfg.description, entry, [shown[index] for index in chunk], listed[-SITUATIONS_SHOWN:])
+            else:
+                prompt = cfg.prompts.situations_prompt(cfg.description, entry, len(chunk), listed[-SITUATIONS_SHOWN:])
             written: list[str] = []
+            retried = False
             for _ in range(2):  # a malformed reply loses the whole chunk, so ask once more
                 try:
                     async with limiter:
                         response = await router.complete_json("bulk", prompt, system=cfg.prompts.SYSTEM_JSON, task=TaskType.SITUATIONS)
-                    written = [text.strip() for text in response.get("situations") or [] if isinstance(text, str) and text.strip()]
+                    if shown:  # by number; a gap leaves that attempt without a situation instead of shifting the rest
+                        numbered = {int(row["n"]): str(row["situation"]).strip() for row in response["situations"]}
+                        written = [numbered.get(number, "") for number in range(1, len(chunk) + 1)]
+                        if not all(written) and not retried:
+                            retried = True
+                            written = []
+                    else:
+                        written = [text.strip() for text in response.get("situations") or [] if isinstance(text, str) and text.strip()]
                 except Exception:  # noqa: BLE001 - a call that fails twice leaves its attempts to their mixes
                     continue
                 if written:
                     break
-            rows.extend({"attempt_index": index, "subject": list(key), "situation": situation} for index, situation in zip(chunk, written))
-            listed.extend(written[: len(chunk)])
+            rows.extend({"attempt_index": index, "subject": list(key), "situation": situation} for index, situation in zip(chunk, written) if situation)
+            listed.extend(situation for situation in written[: len(chunk)] if situation)
         return rows
 
     async with asyncio.TaskGroup() as tg:
@@ -431,6 +449,7 @@ def _run_fingerprint(cfg: Config, taxonomy: dict[str, Any], strategies: list[dic
         "model_picked": generation.model_picked,
         "code_depth": generation.code_depth,
         "subject": generation.subject,
+        **({"situation_sees": generation.situation_sees} if generation.situation_sees else {}),  # absent when off: older runs still resume
         "complexity_ratio": generation.complexity_ratio,
         "critic": generation.critic,
         "max_refine_attempts": generation.max_refine_attempts,

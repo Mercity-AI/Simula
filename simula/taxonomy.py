@@ -87,6 +87,9 @@ async def load_or_build_taxonomy(cfg: Config, router: ModelRouter) -> dict[str, 
     if cfg.generation.subject == AUTO_SUBJECT and "subject" not in taxonomy:
         taxonomy["subject"] = await _pick_subject(cfg, router, taxonomy)
         write_json(path, taxonomy)
+    if cfg.generation.situation_sees == "auto" and "situation_sees" not in taxonomy:
+        taxonomy["situation_sees"] = await _pick_situation_factors(cfg, router, taxonomy)
+        write_json(path, taxonomy)
     return taxonomy
 
 
@@ -95,6 +98,29 @@ def subject_factor(cfg: Config, taxonomy: dict[str, Any]) -> str | None:
     in taxonomy.json. None = no subject."""
     subject = cfg.generation.subject
     return taxonomy.get("subject") if subject == AUTO_SUBJECT else subject
+
+
+def situation_factors(cfg: Config, taxonomy: dict[str, Any]) -> list[str]:
+    """The factors whose sampled nodes the situation listing sees (generation.situation_sees), in tree order. The subject is
+    left out (the listing is about its node) and so are model-picked factors (not drawn when situations are listed)."""
+    sees = cfg.generation.situation_sees
+    wanted = taxonomy.get("situation_sees") or [] if sees == "auto" else sees
+    names = [factor["name"] for factor in taxonomy.get("factors", [])]
+    hidden = {subject_factor(cfg, taxonomy), *cfg.generation.model_picked}
+    return [name for name in names if name not in hidden and (wanted == "all" or name in wanted)]
+
+
+async def _pick_situation_factors(cfg: Config, router: ModelRouter, taxonomy: dict[str, Any]) -> list[str]:
+    # The model judges one factor at a time by one test (does it change what happened?), and the answer is kept in
+    # taxonomy.json with its reasons left in llm_calls.jsonl, so it can be read and edited like the tree.
+    eligible = [f for f in taxonomy["factors"] if f["name"] != subject_factor(cfg, taxonomy) and f["name"] not in cfg.generation.model_picked]
+    with spinner("Picking the factors situations must fit"):
+        prompt = cfg.prompts.situation_factors_prompt(cfg.description, subject_factor(cfg, taxonomy), eligible)
+        response = await router.complete_json("strategic", prompt, system=cfg.prompts.SYSTEM_JSON, task=TaskType.SITUATION_FACTORS)
+    yes = {_norm_segment(str(row.get("name"))) for row in response.get("factors") or [] if isinstance(row, dict) and row.get("changes_what_happened") is True}
+    picked = [factor["name"] for factor in eligible if _norm_segment(factor["name"]) in yes]
+    info(f'[dim]Situations fit: {", ".join(picked) or "the subject only"} (the model\'s pick; edit "situation_sees" in taxonomy.json to change it)[/dim]')
+    return picked
 
 
 async def _pick_subject(cfg: Config, router: ModelRouter, taxonomy: dict[str, Any]) -> str | None:

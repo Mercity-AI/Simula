@@ -974,3 +974,61 @@ def test_built_in_prompts_carry_the_shared_rules() -> None:
     # Whoever fixes a rejected record changes the content, not the intended values.
     for prompt in (P.critique_prompt("d", schema, "mp", {"q": "x"}), P.refine_record_prompt(schema, "mp", {"q": "x"}, "c"), P.refine_text_prompt("d", "mp", "x", "c")):
         assert P.REVISE_RULE in prompt
+
+
+# --- generation.situation_sees: which sampled factors a situation must fit ---
+
+def _sees(tmp_path: Path, sees, **gen):
+    cfg = load_config(write_config(tmp_path, _gen({"meta_prompts": False, "record_batch_size": 2, "subject": "topic", "target_size": 8, "situation_sees": sees, **gen})))
+    router = _Recording(cfg.data)
+    rows = asyncio.run(generate_dataset(cfg, router, quiet=True))
+    asyncio.run(router.flush_logs())
+    prompts = [row["prompt"] for row in read_jsonl(Path(cfg.output_dir) / "llm_calls.jsonl") if row["task"] == "situations"]
+    return cfg, router, rows, prompts
+
+
+def test_situations_are_listed_for_the_drawn_nodes(tmp_path: Path) -> None:
+    cfg, _, rows, prompts = _sees(tmp_path, ["difficulty"])
+    pool = {row["attempt_index"]: row["situation"] for row in read_jsonl(artifact_path(cfg.output_dir, "situations"))}
+    assert len(pool) == 8 and all("- difficulty: " in prompt and "- topic: " not in prompt for prompt in prompts)
+    assert all(f"Situation: {pool[row['attempt_index']]}" in row["meta_prompt"] for row in rows)
+
+
+def test_situation_sees_off_keeps_the_old_listing(tmp_path: Path) -> None:
+    _, router, _, prompts = _sees(tmp_path, [])
+    assert "situation_factors" not in router.tasks and not any("- difficulty: " in prompt for prompt in prompts)
+
+
+def test_a_numbering_gap_costs_one_situation_not_the_order(tmp_path: Path) -> None:
+    import simula.generate as G
+
+    class Gap(_Recording):
+        async def complete(self, role, prompt, system, task="unknown"):  # type: ignore[override]
+            if str(task) == "situations":
+                return json.dumps({"situations": [{"n": 1, "situation": "one"}, {"n": 3, "situation": "three"}]})
+            return await super().complete(role, prompt, system, task=task)
+
+    cfg = load_config(write_config(tmp_path, _gen({"meta_prompts": False, "subject": "topic", "situation_sees": ["difficulty"]})))
+    nodes = {("topic", "alpha"): ({"factor": "topic", "node": "alpha", "path": ["topic", "alpha"]}, [4, 5, 6])}
+    mix = [{"factor": "difficulty", "node": "beta", "path": ["difficulty", "beta"]}]
+    assert asyncio.run(G._write_situations(cfg, Gap(cfg.data), nodes, {4: mix, 5: mix, 6: mix})) == {4: "one", 6: "three"}
+
+
+def test_situation_sees_auto_is_judged_once_and_can_be_edited(tmp_path: Path) -> None:
+    cfg, router, _, prompts = _sees(tmp_path, "auto")
+    path = artifact_path(cfg.output_dir, "taxonomy")
+    taxonomy = json.loads(path.read_text())
+    assert taxonomy["situation_sees"] == ["difficulty"] and router.tasks.count("situation_factors") == 1
+    taxonomy["situation_sees"] = []
+    path.write_text(json.dumps(taxonomy))
+    artifact_path(cfg.output_dir, "situations").unlink()
+    again = _Recording(cfg.data)
+    asyncio.run(generate_dataset(cfg, again, resume=False, quiet=True))
+    assert "situation_factors" not in again.tasks and "situations" in again.tasks
+
+
+@pytest.mark.parametrize("bad", [{"subject": None}, {"meta_prompts": True, "record_batch_size": 1}, {"model_picked": {"difficulty": 1}}])
+def test_situation_sees_rejects_settings_it_cannot_work_with(tmp_path: Path, bad: dict) -> None:
+    gen = {"meta_prompts": False, "subject": "topic", "situation_sees": ["difficulty"], **bad}
+    with pytest.raises(ValueError, match="situation_sees"):
+        load_config(write_config(tmp_path, _gen({k: v for k, v in gen.items() if v is not None})))
