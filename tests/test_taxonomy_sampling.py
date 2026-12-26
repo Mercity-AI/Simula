@@ -180,3 +180,55 @@ def test_never_combine_is_checked_on_the_leaf_before_the_cut() -> None:
     cut = [sample_mix(taxonomy, strategy, random.Random(seed), {"pov": 1}) for seed in range(500)]
     assert not any(mix[0]["node"] == "small_leaf_0" and mix[1]["node"] == "dry" for mix in full)
     assert [mix[1] for mix in cut] == [mix[1] for mix in full]  # same redraws, so the rule held on the leaf
+
+
+# --- generation.shares_given: one factor's shares depend on another's branch ---
+
+def _given_cfg(tmp_path, **gen):
+    from tests.test_pipeline import _gen, write_config
+    from simula.config import load_config
+
+    return load_config(write_config(tmp_path, _gen({"meta_prompts": False, **gen})))
+
+
+GIVEN_TREE = {"factors": [
+    {"name": "kind", "level": 0, "children": [{"name": n, "level": 1, "path": ["kind", n], "children": []} for n in ("bug", "idea")]},
+    {"name": "urgency", "level": 0, "children": [{"name": n, "level": 1, "path": ["urgency", n], "children": []} for n in ("low", "high")]},
+    {"name": "tone", "level": 0, "children": [{"name": n, "level": 1, "path": ["tone", n], "children": []} for n in ("calm", "cross")]},
+]}
+
+
+def test_shares_given_sets_the_dependent_factor_and_leaves_the_rest(tmp_path) -> None:
+    from simula.generate import _check_picked_factors, _sample_lineage
+
+    rule = {"urgency": {"given": "kind", "shares": {"bug": {"low": 0.2, "high": 0.8}, "idea": {"low": 1.0}}}}
+    plain, given = _given_cfg(tmp_path), _given_cfg(tmp_path, shares_given=rule)
+    _check_picked_factors(given, GIVEN_TREE)
+    strategies = [{"id": "general", "taxonomy_roots": ["kind", "urgency", "tone"], "weight": 1.0}]
+    draw = lambda cfg, i: {e["factor"]: e["node"] for e in _sample_lineage(cfg, GIVEN_TREE, strategies, i, 1)["taxonomy_mix"]}  # noqa: E731
+    before, after = [draw(plain, i) for i in range(4000)], [draw(given, i) for i in range(4000)]
+    assert all((a["kind"], a["tone"]) == (b["kind"], b["tone"]) for a, b in zip(before, after))
+    bugs = [mix["urgency"] for mix in after if mix["kind"] == "bug"]
+    assert abs(bugs.count("high") / len(bugs) - 0.8) < 0.03
+    assert {mix["urgency"] for mix in after if mix["kind"] == "idea"} == {"low"}
+
+
+def test_shares_given_still_respects_never_combine(tmp_path) -> None:
+    from simula.generate import _sample_lineage
+
+    cfg = _given_cfg(tmp_path, shares_given={"urgency": {"given": "kind", "shares": {"bug": {"low": 0.5, "high": 0.5}}}})
+    strategies = [{"id": "s", "taxonomy_roots": ["kind", "urgency"], "weight": 1.0, "never_combine": [["kind/bug", "urgency/high"]]}]
+    mixes = [{e["factor"]: e["node"] for e in _sample_lineage(cfg, GIVEN_TREE, strategies, i, 1)["taxonomy_mix"]} for i in range(300)]
+    assert not any(mix["kind"] == "bug" and mix["urgency"] == "high" for mix in mixes)
+
+
+def test_shares_given_rejects_unknown_names_and_cycles(tmp_path) -> None:
+    import pytest
+    from simula.generate import _check_picked_factors
+
+    for rule in ({"given": "kind", "shares": {"bugs": {"low": 1}}}, {"given": "kind", "shares": {"bug": {"lowest": 1}}}, {"given": "nope", "shares": {"bug": {"low": 1}}}):
+        with pytest.raises(ValueError, match="shares_given"):
+            _check_picked_factors(_given_cfg(tmp_path, shares_given={"urgency": rule}), GIVEN_TREE)
+    for bad in ({"urgency": {"given": "urgency", "shares": {"low": {"low": 1}}}}, {"urgency": {"given": "kind", "shares": {"bug": {"low": 0}}}}):
+        with pytest.raises(ValueError, match="shares_given"):
+            _given_cfg(tmp_path, shares_given=bad)
