@@ -1032,3 +1032,73 @@ def test_situation_sees_rejects_settings_it_cannot_work_with(tmp_path: Path, bad
     gen = {"meta_prompts": False, "subject": "topic", "situation_sees": ["difficulty"], **bad}
     with pytest.raises(ValueError, match="situation_sees"):
         load_config(write_config(tmp_path, _gen({k: v for k, v in gen.items() if v is not None})))
+# --- generation.complexify_check: a harder record must still be read as intended ---
+
+LABELLED = {"type": "object", "additionalProperties": False, "required": ["text", "labels"], "properties": {
+    "text": {"type": "string"},
+    "labels": {"type": "object", "required": ["kind", "size"], "properties": {"kind": {"type": "string", "enum": ["a", "b"]}, "size": {"type": "string"}}}}}
+
+
+class _Harden(ModelRouter):
+    """Writes a record labelled a/big, hardens it to the scripted texts, and reads "b" from any text that contains "wrong"."""
+
+    def __init__(self, data, rewrites, critic="accept", revised=None):  # noqa: ANN001
+        super().__init__(data)
+        self.rewrites, self.critic, self.revised, self.prompts = list(rewrites), critic, revised, []
+
+    async def complete(self, role, prompt, system, task="unknown"):  # type: ignore[override]
+        self.prompts.append((str(task), prompt))
+        labels = {"kind": "a", "size": "big"}
+        if str(task) == "generate":
+            return json.dumps({"records": [{"id": "r1", "plan": "p", "record": {"text": "plain", "labels": labels}}]})
+        if str(task) == "complexify":
+            return json.dumps({"settles": "x", "record": {"text": self.rewrites.pop(0), "labels": {"kind": "b", "size": "small"}}})
+        if str(task) == "blind_read":
+            return json.dumps({"fields": {"labels.kind": "b" if "wrong" in prompt else "a"}})
+        if str(task) == "semantic_critic":
+            hardened = "made harder on purpose" in prompt
+            revised = {"revised": {"text": self.revised, "labels": labels}} if hardened and self.revised else {}
+            return json.dumps({"verdict": self.critic if hardened else "accept", "explanation": "", **revised})
+        return await super().complete(role, prompt, system, task=task)
+
+
+def _harden(tmp_path: Path, **script):  # noqa: ANN003
+    extra = {**_gen({"meta_prompts": False, "target_size": 1, "complexity_ratio": 1.0, "complexify_check": ["labels.kind"]}), "schema": LABELLED}
+    cfg = load_config(write_config(tmp_path, extra))
+    router = _Harden(cfg.data, **script)
+    (row,) = asyncio.run(generate_dataset(cfg, router, quiet=True))
+    return row, router
+
+
+def test_harder_record_that_reads_right_goes_to_a_told_critic(tmp_path: Path) -> None:
+    row, router = _harden(tmp_path, rewrites=["harder"])
+    assert row["record"] == {"text": "harder", "labels": {"kind": "a", "size": "big"}}  # labels never come from the rewrite
+    assert row["complexified"] and row["accepted"] and row["complexify_check"] == {"tries": 1, "critic": "left alone"}
+    blind = next(prompt for task, prompt in router.prompts if task == "blind_read")
+    assert "harder" in blind and '"size": "big"' not in blind and '"kind": "a"' not in blind  # the whole labels object is hidden
+
+
+def test_a_miss_is_rewritten_once_with_the_reason(tmp_path: Path) -> None:
+    row, router = _harden(tmp_path, rewrites=["wrong one", "second"])
+    assert row["record"]["text"] == "second" and row["complexify_check"]["tries"] == 2
+    assert "labels.kind read as 'b' instead of 'a'" in [prompt for task, prompt in router.prompts if task == "complexify"][1]
+
+
+def test_two_misses_keep_the_record_as_written(tmp_path: Path) -> None:
+    row, _ = _harden(tmp_path, rewrites=["wrong one", "wrong two"])
+    assert row["record"]["text"] == "plain" and row["accepted"] and not row["complexified"] and "complexify_check" not in row
+
+
+@pytest.mark.parametrize("revised,text,critic", [("harder, fixed", "harder, fixed", "edited"), ("wrong again", "harder", "edit dropped")])
+def test_the_told_critics_edit_is_read_again(tmp_path: Path, revised: str, text: str, critic: str) -> None:
+    row, _ = _harden(tmp_path, rewrites=["harder"], critic="reject", revised=revised)
+    assert row["record"]["text"] == text and row["accepted"] and row["complexify_check"]["critic"] == critic
+
+
+def test_complexify_check_must_name_schema_fields(tmp_path: Path) -> None:
+    extra = {**_gen({"meta_prompts": False, "complexify_check": ["labels.colour"]}), "schema": LABELLED}
+    cfg = load_config(write_config(tmp_path, extra))
+    with pytest.raises(ValueError, match="complexify_check"):
+        asyncio.run(generate_dataset(cfg, ModelRouter(cfg.data), quiet=True))
+    with pytest.raises(ValueError, match="complexify_check"):
+        load_config(write_config(tmp_path, {**_gen({"complexify_check": ["labels.kind"]}), "schema": LABELLED}))

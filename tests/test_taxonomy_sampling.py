@@ -286,3 +286,21 @@ def test_stratified_plan_does_not_depend_on_the_run_size(tmp_path) -> None:
     tree, strategies = _strat_tree(), [{"id": "s", "taxonomy_roots": ["kind"]}]
     small, big = (load_config(write_config(tmp_path, _gen({"meta_prompts": False, "stratified": True, "target_size": n}))) for n in (10, 5000))
     assert [_sample_lineage(small, tree, strategies, i, 1) for i in (0, 9, 499, 500)] == [_sample_lineage(big, tree, strategies, i, 1) for i in (0, 9, 499, 500)]
+
+
+# --- stratified + shares_given ---
+
+def test_stratified_spreads_dependent_shares_within_their_branch() -> None:
+    from simula.data_models import SharesGivenCfg
+    from simula.taxonomy import stratified_block
+
+    shares = {"bug": {"low": 0.2, "medium": 0.4, "high": 0.3, "urgent": 0.1}, "idea": {"low": 0.8, "medium": 0.2},
+              "bill": {"low": 0.4, "medium": 0.4, "high": 0.2}, "help": {"low": 0.6, "medium": 0.4}}
+    given = {"urgency": SharesGivenCfg(given="kind", shares=shares)}
+    strategies = [{"id": "s", "taxonomy_roots": ["kind"], "never_combine": [["urgency/high", "tone/angry"]]}]
+    block = stratified_block(_strat_tree(), strategies, "3:0", None, 1, given)
+    for kind, row in shares.items():
+        for name in ("low", "medium", "high", "urgent"):
+            assert abs(_count(block, kind=kind, urgency=name) - 125 * row.get(name, 0)) <= 4
+        assert _count(block, kind=kind, urgency="urgent") == 0 or "urgent" in row
+    assert _count(block, urgency="high", tone="angry") == 0 and abs(_count(block, tone="angry") - 75) <= 4

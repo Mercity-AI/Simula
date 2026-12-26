@@ -268,7 +268,8 @@ _GOLDEN = (5**0.5 - 1) / 2
 
 
 def stratified_block(
-    taxonomy: dict[str, Any], strategies: list[dict[str, Any]], seed: str, code_depth: dict[str, int] | None = None, coins: int = 1
+    taxonomy: dict[str, Any], strategies: list[dict[str, Any]], seed: str, code_depth: dict[str, int] | None = None, coins: int = 1,
+    shares_given: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Plan one block of mixes with even shares (generation.stratified): [{"strategy", "mix", "coins"}], coins being numbers in
     [0, 1) for the complexify share, spread the same way.
@@ -279,11 +280,14 @@ def stratified_block(
     each option gets its share over the block, and also inside each group that shares earlier choices, as far as its size allows.
     A mix that breaks never_combine trades one factor's node with another mix of its strategy, which keeps every share; only
     when no trade works is it drawn again on its own.
+    With shares_given the dependent factors are drawn last, spread within the branch they depend on, and trades never cross it.
     """
+    given = shares_given or {}
+    ordered = [f for f in taxonomy["factors"] if f["name"] not in given] + [next(f for f in taxonomy["factors"] if f["name"] == name) for name in given]
     rng = random.Random(seed)
     size = range(STRATIFIED_BLOCK)
 
-    def spread(keys: list[tuple[int, ...]]) -> list[float]:
+    def spread(keys: list[tuple[Any, ...]]) -> list[float]:
         start, numbers = rng.random(), [0.0] * len(keys)
         for step, index in enumerate(sorted(size, key=lambda i: (keys[i], rng.random()))):
             numbers[index] = (start + step * _GOLDEN) % 1.0
@@ -300,10 +304,13 @@ def stratified_block(
     weights = [max(0.0, float(strategy.get("weight", 1.0))) for strategy in strategies]
     keys: list[tuple[int, ...]] = [(choose(weights, number),) for number in spread([()] * STRATIFIED_BLOCK)]
     picked: list[dict[str, dict[str, Any]]] = [{} for _ in size]
-    for factor in taxonomy["factors"]:
-        leaves = {s: _leaf_shares(factor, strategies[s].get("taxonomy_roots") or []) for s in {key[0] for key in keys}}
-        for index, number in enumerate(spread(keys)):
-            options = leaves[keys[index][0]]
+    branch = lambda index, name: next(iter((picked[index][name].get("path") or [])[1:2]), "")  # noqa: E731
+    for factor in ordered:
+        rule, leaves = given.get(factor["name"]), {s: _leaf_shares(factor, strategies[s].get("taxonomy_roots") or []) for s in {key[0] for key in keys}}
+        cells = [branch(index, rule.given) for index in size] if rule else [""] * STRATIFIED_BLOCK
+        rows = {cell: _leaves_given(factor, rule.shares, cell) for cell in set(cells)} if rule else {}
+        for index, number in enumerate(spread([(cells[index], *keys[index]) for index in size])):
+            options = rows.get(cells[index]) or leaves[keys[index][0]]
             position = choose([share for _, share in options], number)
             picked[index][factor["name"]] = options[position][0]
             keys[index] = (*keys[index], position)
@@ -315,24 +322,41 @@ def stratified_block(
     breaks = lambda index: _mix_violates([_mix_entry(factors[name], node) for name, node in picked[index].items()], rules[keys[index][0]])  # noqa: E731
     redrawn: dict[int, list[dict[str, Any]]] = {}
     for index in size:
-        if breaks(index) and not _trade(index, picked, keys, breaks, rng):
-            redrawn[index] = sample_mix(taxonomy, strategies[keys[index][0]], rng, code_depth)
-    return [{"strategy": strategies[keys[index][0]], "mix": redrawn.get(index) or [entry(name, node) for name, node in picked[index].items()],
+        if breaks(index) and not _trade(index, picked, keys, breaks, rng, {name: rule.given for name, rule in given.items()}):
+            mix = sample_mix(taxonomy, strategies[keys[index][0]], rng, code_depth)
+            redrawn[index] = apply_shares_given(taxonomy, strategies[keys[index][0]], mix, given, f"{seed}:{index}", code_depth) if given else mix
+    names = [factor["name"] for factor in taxonomy["factors"]]
+    return [{"strategy": strategies[keys[index][0]], "mix": redrawn.get(index) or [entry(name, picked[index][name]) for name in names],
              "coins": [flip[index] for flip in flips]} for index in size]
 
 
-def _trade(index: int, picked: list[dict[str, dict[str, Any]]], keys: list[tuple[int, ...]], breaks: Any, rng: random.Random) -> bool:
+def _trade(
+    index: int, picked: list[dict[str, dict[str, Any]]], keys: list[tuple[int, ...]], breaks: Any, rng: random.Random, given: dict[str, str]
+) -> bool:
     # Swap one factor's node with a mix of the same strategy so that neither breaks a rule. The later factors go first: the
     # first ones are usually what the record is about.
     others = [other for other in range(len(picked)) if keys[other][0] == keys[index][0] and other != index]
     rng.shuffle(others)
+    top = lambda i, name: (picked[i][name].get("path") or [])[1:2]  # noqa: E731
     for name in reversed(picked[index]):
         for other in others:
+            # A dependent factor may only move within the branch it depends on, and that branch only within itself.
+            if any(name in pair and top(index, pair[1]) != top(other, pair[1]) for pair in given.items()):
+                continue
             picked[index][name], picked[other][name] = picked[other][name], picked[index][name]
             if not breaks(index) and not breaks(other):
                 return True
             picked[index][name], picked[other][name] = picked[other][name], picked[index][name]
     return False
+
+
+def _leaves_given(factor: dict[str, Any], shares: dict[str, dict[str, float]], branch: str) -> list[tuple[dict[str, Any], float]] | None:
+    # The factor's leaves under the shares_given row of one branch (None = that branch has no row).
+    row = next((row for key, row in shares.items() if _norm_segment(key) == _norm_segment(branch)), None)
+    if row is None:
+        return None
+    weights = {_norm_segment(key): value for key, value in row.items()}
+    return _leaf_shares({**factor, "children": [{**child, "weight": weights.get(_norm_segment(child["name"]), 0.0)} for child in factor["children"]]}, [])
 
 
 def _leaf_shares(factor: dict[str, Any], roots: list[str]) -> list[tuple[dict[str, Any], float]]:

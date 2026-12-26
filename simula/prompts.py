@@ -71,6 +71,19 @@ SITUATION_FACTS_RULE = (
     "or describe wording, mood or format: those belong to the record's writer."
 )
 
+# complexify_check: what the rewrite must not cut, and what makes added difficulty read as staged.
+KEEP_ANSWER_RULE = (
+    "Keep the details that settle them, and cut something else if you need room. Never stage the difficulty: no wrong idea that is "
+    "then corrected, no list of things ruled out, no detail that is only there for the reader. Then read your rewrite as someone who "
+    "has never seen these values; if they would settle on others, change it."
+)
+# The critic would otherwise "fix" added difficulty back to an easy record.
+HARDENED_RULE = (
+    "This record was made harder on purpose, and a second reader who did not know its intended values has read it and reached them. "
+    "Do not reject it for being hard, misleading at first or indirect. When something else is wrong, change only the words that are "
+    "wrong and leave the rest, including its order, as it is."
+)
+
 
 class PromptSet:
     def __init__(self, module: ModuleType | None = None, module_path: Path | None = None):
@@ -627,6 +640,62 @@ Record:
 
 Rewrite this record so it is more complex or challenging than it is now. It must stay the same record: keep what it is about and what it was built from, keep it realistic, and change only what the added difficulty needs.
 {reply}
+""".strip()
+
+
+def complexify_checked_prompt(
+    description: str, schema: dict[str, Any], meta_prompt: str, record: dict[str, Any], keep: dict[str, Any], attempt: dict[str, Any] | None, miss: str
+) -> str:
+    # generation.complexify_check: complexify a record whose fields in `keep` must stay the right answer. attempt + miss = an
+    # earlier rewrite and how a reader who did not know the values read it.
+    again = "" if attempt is None else f"""
+
+An earlier rewrite was read wrongly by someone who did not know these values: {miss}
+{json.dumps(attempt, ensure_ascii=False)}
+Write a different one from the record above, made harder in another way if that one does not work here."""
+    return f"""
+Dataset description:
+{description}
+
+What this record was built from:
+{meta_prompt}
+
+Record:
+{json.dumps(record, ensure_ascii=False)}
+
+Rewrite this record so it is more complex or challenging than it is now. It must stay the same record: keep what it is about and what it was built from, keep it realistic, and change only what the added difficulty needs.
+These fields must stay the right answer for a careful reader who sees only the rest of the record:
+{json.dumps(keep, ensure_ascii=False)}
+{KEEP_ANSWER_RULE}{again}
+Return JSON, the record matching this JSON Schema:
+{{"settles": "the exact words that settle the fields above", "record": {{...}}}}
+{schema_text(schema)}
+""".strip()
+
+
+def blind_read_prompt(description: str, fields: dict[str, Any], record: dict[str, Any]) -> str:
+    # generation.complexify_check: fields = {field path: its JSON schema}; the record comes without them.
+    return f"""
+Dataset description:
+{description}
+
+Some fields of the record below were removed. Fill them in from what is left. Read it to the end before deciding: the first
+impression can mislead.
+{json.dumps(record, ensure_ascii=False)}
+
+Fields to fill in, each with its JSON Schema:
+{json.dumps(fields, ensure_ascii=False, indent=2)}
+
+Return JSON only: {{"fields": {{"<field>": "<value>"}}}}
+""".strip()
+
+
+def critique_hardened_prompt(description: str, schema: dict[str, Any], meta_prompt: str, record: dict[str, Any]) -> str:
+    # The critic's prompt for a record that passed complexify_check: told, so it does not make the record easy again.
+    return f"""
+{critique_prompt(description, schema, meta_prompt, record)}
+
+{HARDENED_RULE}
 """.strip()
 
 

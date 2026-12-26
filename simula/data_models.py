@@ -36,6 +36,7 @@ class TaskType(StrEnum):
     SUBJECT = "subject"
     SITUATIONS = "situations"
     SITUATION_FACTORS = "situation_factors"
+    BLIND_READ = "blind_read"
 
 
 # Decoding params known to numeric validation (unknown params still pass through to extra_body).
@@ -208,8 +209,9 @@ class GenerationCfg(_Section):
     concrete things. situation_sees names the factors whose sampled nodes the situation listing is shown, so what happened
     fits them ("all" = every sampled factor; "auto" = the model names, once per tree, those that change what happened). shares_given {factor: {given, shares}} draws a factor's top-level branch from shares that depend on the
     branch drawn for another factor, instead of independently. stratified spreads the draws evenly instead of making each one on its own: in every block of 500 mixes
-    each branch gets its share almost exactly, alone and within the branches of the factors before it.
-    critic=False accepts every schema-valid record."""
+    each branch gets its share almost exactly, alone and within the branches of the factors before it. complexify_check lists record fields ("labels.category") whose values must survive complexify: a reader
+    that does not see them fills them in from the harder record, and a miss is rewritten once more, then dropped for the
+    record as it was. critic=False accepts every schema-valid record."""
 
     # validate_assignment: the CLI's --stop-after is set after load and must hit the same checks.
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -228,6 +230,7 @@ class GenerationCfg(_Section):
     shares_given: dict[str, SharesGivenCfg] = Field(default_factory=dict)
     stratified: bool = False
     complexity_ratio: float = Field(0.3, ge=0.0, le=1.0)
+    complexify_check: list[str] = Field(default_factory=list)
     critic: bool = True
     max_refine_attempts: int = Field(2, ge=0)
     concurrency: int = Field(4, gt=0)
@@ -276,6 +279,8 @@ class GenerationCfg(_Section):
                 raise ValueError(f"generation.shares_given.{name}: both factors must be sampled by code, not listed in generation.model_picked.")
             if rule.given in drawn_later[position:]:
                 raise ValueError(f"generation.shares_given.{name} depends on {rule.given!r}, which must be another factor, listed before it if it is dependent too.")
+        if self.complexify_check and self.meta_prompts:
+            raise ValueError("generation.complexify_check requires generation.meta_prompts: false (only that path complexifies a written record).")
         return self
 
 
