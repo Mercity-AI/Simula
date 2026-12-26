@@ -188,7 +188,9 @@ class GenerationCfg(_Section):
     factor's tree (exact shares there); the writer chooses the specifics beneath. subject names the factor
     that says what a record is about ("auto" lets the model pick it once the tree is built): each of its nodes gets
     a list of situations, one per record, and batches hold one node, so records sharing a node are about different
-    concrete things. critic=False accepts every schema-valid record."""
+    concrete things. stratified spreads the draws evenly instead of making each one on its own: in every block of 500 mixes
+    each branch gets its share almost exactly, alone and within the branches of the factors before it.
+    critic=False accepts every schema-valid record."""
 
     # validate_assignment: the CLI's --stop-after is set after load and must hit the same checks.
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -203,6 +205,7 @@ class GenerationCfg(_Section):
     model_picked: dict[str, int] = Field(default_factory=dict)
     code_depth: dict[str, int] = Field(default_factory=dict)
     subject: str | None = None
+    stratified: bool = False
     complexity_ratio: float = Field(0.3, ge=0.0, le=1.0)
     critic: bool = True
     max_refine_attempts: int = Field(2, ge=0)
