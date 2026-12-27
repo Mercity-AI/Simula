@@ -8,7 +8,8 @@
   <a href="https://pypi.org/project/simula-gen/"><img alt="PyPI" src="https://img.shields.io/pypi/v/simula-gen"></a>
   <img alt="Status" src="https://img.shields.io/badge/status-pilot-orange">
   <a href="https://simula.readthedocs.io/en/latest/"><img alt="Docs" src="https://img.shields.io/readthedocs/simula"></a>
-  <a href="https://arxiv.org/abs/2603.29791"><img alt="Paper" src="https://img.shields.io/badge/paper-arXiv%3A2603.29791-b31b1b"></a>
+  <a href="https://arxiv.org/abs/2603.29791"><img alt="Implements arXiv:2603.29791" src="https://img.shields.io/badge/implements-arXiv%3A2603.29791-b31b1b"></a>
+  <a href="https://huggingface.co/datasets?other=simula-gen"><img alt="Datasets on the Hugging Face Hub" src="https://img.shields.io/badge/%F0%9F%A4%97%20datasets-simula--gen-ffcc4d"></a>
   <a href="https://github.com/Mercity-AI"><img alt="Built by Mercity" src="https://img.shields.io/badge/built%20by-Mercity-1f6feb"></a>
 </p>
 
