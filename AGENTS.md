@@ -26,7 +26,7 @@ Core package:
 - `simula/generate.py`: generation orchestration, the meta-prompt phase (batch-generates `meta_prompts.jsonl` with complexification), JSON generation/repair, critic/refine loop, concurrent workers, stage stops (`generation.stop_after`), final trimming.
 - `simula/evaluate.py`: schema validation, dedupe, coverage reports, coverage-aware trimming, optional complexity scoring.
 - `simula/diversity.py`: optional embedding-based diversity scoring used by evaluation (deps live in the `[diversity]` extra; imported lazily only when diversity is enabled).
-- `simula/hub.py`: `push` support. `stage_for_hub` writes `<output_dir>/hub/` (a dataset card plus the dataset and plan files) with no network; `push_to_hub` uploads it with `huggingface_hub`, an optional extra imported only there. The card's `simula` tag is how the Hub names the generating library: keep it first and unversioned. `llm_calls.jsonl`, `run_state.json` and the raw/accepted files never go in the stage.
+- `simula/hub.py`: `push` support. `stage_for_hub` writes `<output_dir>/hub/` (a dataset card plus the dataset, plan files and the config as `simula.yaml`) with no network; `push_to_hub` uploads it with `huggingface_hub`, an optional extra imported only there. The card's `simula-gen` tag (`LIBRARY_TAG`) is how the Hub names the generating library: keep it first and unversioned. `llm_calls.jsonl`, `run_state.json` and the raw/accepted files never go in the stage.
 - `simula/utils.py`: artifact names, JSON/JSONL helpers, timestamps, JSON extraction, record-to-text, checkpoint helpers, and `summarize_cost` (written to `cost_summary.json`).
 
 Examples:

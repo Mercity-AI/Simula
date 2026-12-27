@@ -17,7 +17,7 @@ package, `python -m simula.cli <command> CONFIG.yaml` does the same from a sourc
 | `generate` | Loads or builds the taxonomy, strategies, situations and meta-prompts, then writes, validates and critiques records and writes the dataset files. Does not evaluate. | all roles |
 | `evaluate` | Reads `dataset.final.jsonl`, runs dedupe, decontamination, coverage and the optional scores, and writes `dataset.evaluated.jsonl` and `eval_report.json`. | only for `reassign` coverage and complexity scoring |
 | `run` | `generate`, then `evaluate`. | all roles |
-| `push` | Uploads the dataset to the Hugging Face Hub with a dataset card tagged `simula`. See [Sharing on the Hugging Face Hub](../guides/sharing-on-the-hub.md). | None |
+| `push` | Uploads the dataset to the Hugging Face Hub with a dataset card tagged `simula-gen`. See [Sharing on the Hugging Face Hub](../guides/sharing-on-the-hub.md). | None |
 
 :::{warning}
 `simula taxonomy` always builds a new tree and overwrites `taxonomy.json`. To build the tree once and

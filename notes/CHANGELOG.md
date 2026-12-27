@@ -6,12 +6,14 @@ Completed work, newest first. Forward-looking items live in the root `TODO.md`.
 
 - **`simula push CONFIG --repo OWNER/NAME`** uploads the dataset (`dataset.evaluated.jsonl` when it
   exists, else `dataset.final.jsonl`) as `data/train.jsonl`, with `taxonomy.json`, `strategies.json`,
-  `eval_report.json` and a generated dataset card. `--dry-run` writes it all to `hub/` in the output
+  `eval_report.json`, the config as `simula.yaml` and a generated dataset card. `--dry-run` writes it all to `hub/` in the output
   directory and uploads nothing. Needs the new `hub` extra (`huggingface_hub`); the token is `HF_TOKEN`
   in `.env`, else the `hf auth login` session.
-- **The card is tagged `simula`, `simula-<version>` and `synthetic`.** The `simula` tag is the one the
-  Hub matches to a registered dataset library, so pushed datasets name `simula` as the library that
-  made them. `llm_calls.jsonl` and `run_state.json` are never uploaded.
+- **The card is tagged `simula-gen`, `simula`, `simula-gen-<version>` and `synthetic`.** `simula-gen`
+  is the library tag the Hub can match to a registered dataset library (a plain `simula` tag is already
+  used on the Hub by unrelated datasets). The card opens with a "Built with Simula" badge and explains
+  how to rerun `simula.yaml`. `llm_calls.jsonl` and `run_state.json` are never uploaded.
+- **README:** a section on sharing to the Hub with the `simula-gen` gallery link, and a citation block.
 
 ## 2026-11-11 — Subject and situations, strategy skew warning, pilot rule
 

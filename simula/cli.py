@@ -78,6 +78,8 @@ async def _main(argv: list[str] | None = None) -> int:
                 output_format=cfg.output_format,
                 models={role: getattr(cfg.models, role).model for role in ("strategic", "bulk", "critic")},
                 license_id=args.license_id,
+                config_path=cfg.path,
+                prompt_module=cfg.prompts.module_path.name if cfg.prompts.module_path else None,
             )
             if args.dry_run:
                 info(f"Staged the dataset card and files in {stage} (dry run, nothing uploaded)")

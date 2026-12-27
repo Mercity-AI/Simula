@@ -1,9 +1,9 @@
 """Share a run on the Hugging Face Hub: stage the dataset and a dataset card, then upload them.
 
 `stage_for_hub` is pure local work: it copies the dataset file and the run's plan into
-`<output_dir>/hub/` and writes a `README.md` dataset card. The card's metadata carries the `simula`
-tag, which is how the Hub knows which library made a dataset (the Hub's dataset-library registry
-maps a card tag to a library name, badge and links). `push_to_hub` uploads that folder.
+`<output_dir>/hub/` and writes a `README.md` dataset card. The card's metadata carries the
+`simula-gen` tag, which is how the Hub knows which library made a dataset (the Hub's dataset-library
+registry maps a card tag to a library name, badge and links). `push_to_hub` uploads that folder.
 
 `huggingface_hub` is optional (the `[hub]` extra) and imported only when uploading, so `--dry-run`
 and the tests need nothing beyond the base install.
@@ -23,8 +23,15 @@ from .utils import ARTIFACTS, artifact_path, ensure_dir, read_json, read_jsonl
 
 HUB_DIR = "hub"
 DATA_FILE = "data/train.jsonl"
+CONFIG_FILE = "simula.yaml"
+# The Hub's library key for Simula: the PyPI name, since a plain `simula` tag is already used on the
+# Hub by datasets that have nothing to do with this library.
+LIBRARY_TAG = "simula-gen"
 SIMULA_URL = "https://github.com/Mercity-AI/Simula"
 DOCS_URL = "https://simula.readthedocs.io/en/latest/"
+BADGE = (
+    f"[![Built with Simula](https://img.shields.io/badge/built%20with-Simula-1f6feb)]({SIMULA_URL})"
+)
 
 # Run files that travel with the dataset. llm_calls.jsonl (full prompts and replies), run_state.json
 # and the raw/accepted files stay local: they are working data, and the first can hold anything
@@ -42,9 +49,10 @@ _SIZE_BUCKETS = [
 
 
 def hub_tags() -> list[str]:
-    """Card tags. `simula` is the library tag the Hub matches; the versioned tag finds datasets
-    made by one release; `synthetic` is the Hub's common tag for generated data."""
-    return ["simula", f"simula-{__version__}", "synthetic"]
+    """Card tags. `simula-gen` is the library tag the Hub matches; `simula` is the name people search
+    for; the versioned tag finds datasets made by one release; `synthetic` is the Hub's common tag for
+    generated data."""
+    return [LIBRARY_TAG, "simula", f"{LIBRARY_TAG}-{__version__}", "synthetic"]
 
 
 def size_category(count: int) -> str:
@@ -77,6 +85,8 @@ def build_card(
     taxonomy: dict[str, Any] | None,
     eval_report: dict[str, Any] | None,
     license_id: str | None = None,
+    has_config: bool = False,
+    prompt_module: str | None = None,
 ) -> str:
     """Render the README.md dataset card: YAML metadata, then a short human-readable page."""
     # Metadata block: the tags name simula; configs point the Hub's loader at the data file.
@@ -97,6 +107,8 @@ def build_card(
         "---",
         "",
         f"# {pretty_name}",
+        "",
+        BADGE,
         "",
         f"This dataset was generated with [simula]({SIMULA_URL}) {__version__}, a library for synthetic "
         "data generation that maps out what a dataset should cover, samples each record's ingredients "
@@ -132,6 +144,29 @@ def build_card(
         f'ds = load_dataset("{repo_id}", split="train")',
         "```",
         "",
+    ]
+    if has_config:
+        lines += [
+            "## Reproduce it",
+            "",
+            f"`{CONFIG_FILE}` is the config this dataset was generated from. To generate a fresh dataset "
+            "like it, download the file, put your provider key in a `.env` file and run:",
+            "",
+            "```bash",
+            "pip install simula-gen",
+            f"simula run {CONFIG_FILE}",
+            "```",
+            "",
+            "Model output varies, so a rerun gives new records drawn from the same plan.",
+            "",
+        ]
+        if prompt_module:
+            lines[-1:-1] = [
+                "",
+                f"The run also used a custom prompt module, `{prompt_module}`, which is not part of this "
+                "repo; without it a rerun uses Simula's built-in prompts.",
+            ]
+    lines += [
         "## Fields",
         "",
         "Each row holds the generated `record` and its lineage: `taxonomy_mix` (one node per factor, the "
@@ -144,6 +179,8 @@ def build_card(
         f"- `{DATA_FILE}`: the dataset",
         "- `taxonomy.json` and `strategies.json`: the plan the records were sampled from",
     ]
+    if has_config:
+        lines.append(f"- `{CONFIG_FILE}`: the config the run used")
     if eval_report:
         lines.append("- `eval_report.json`: coverage, dedupe and decontamination results")
     return "\n".join(lines) + "\n"
@@ -158,8 +195,11 @@ def stage_for_hub(
     output_format: str,
     models: dict[str, str],
     license_id: str | None = None,
+    config_path: Path | None = None,
+    prompt_module: str | None = None,
 ) -> Path:
-    """Write `<output_dir>/hub/` (the card, the dataset file, the plan files) and return its path."""
+    """Write `<output_dir>/hub/` (the card, the dataset file, the plan files, the config) and return
+    its path. The config holds only the name of the env var with the provider key, never the key."""
     owner, _, name = repo_id.partition("/")
     if not owner or not name or "/" in name:
         raise ValueError(f"--repo must be OWNER/NAME, got {repo_id!r}.")
@@ -178,6 +218,9 @@ def stage_for_hub(
         path = artifact_path(output_dir, name)
         if path.exists():
             shutil.copyfile(path, stage / ARTIFACTS[name])
+    has_config = config_path is not None and Path(config_path).is_file()
+    if has_config:
+        shutil.copyfile(config_path, stage / CONFIG_FILE)
 
     card = build_card(
         repo_id=repo_id,
@@ -190,6 +233,8 @@ def stage_for_hub(
         taxonomy=read_json(artifact_path(output_dir, "taxonomy")),
         eval_report=read_json(artifact_path(output_dir, "eval")),
         license_id=license_id,
+        has_config=has_config,
+        prompt_module=prompt_module,
     )
     (stage / "README.md").write_text(card, encoding="utf-8")
     return stage

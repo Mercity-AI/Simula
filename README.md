@@ -55,6 +55,18 @@ simula evaluate my_dataset.yaml                           # dedupe, coverage, di
 
 The [Quickstart](https://simula.readthedocs.io/en/latest/quickstart.html) walks through both.
 
+## Share on the Hugging Face Hub
+
+```bash
+pip install "simula-gen[hub]"
+simula push my_dataset.yaml --repo your-name/my-dataset --license mit
+```
+
+`simula push` uploads the dataset with a card, the plan it was sampled from and the config, so anyone
+can see what it covers and rerun it. Datasets made with Simula are tagged `simula-gen`: browse them at
+[huggingface.co/datasets?other=simula-gen](https://huggingface.co/datasets?other=simula-gen). See
+[Sharing on the Hub](https://simula.readthedocs.io/en/latest/guides/sharing-on-the-hub.html).
+
 ## Documentation
 
 The full documentation is at **[simula.readthedocs.io](https://simula.readthedocs.io/en/latest/)**.
@@ -97,6 +109,26 @@ from `main`. To preview locally:
 ```bash
 pip install -r docs/requirements.txt sphinx-autobuild
 sphinx-autobuild docs docs/_build/html
+```
+
+## Citation
+
+If you use Simula in your work, please cite the library and the paper whose method it implements:
+
+```bibtex
+@software{simula_gen,
+  title  = {Simula: synthetic data generation from a taxonomy you can read and edit},
+  author = {{Mercity AI}},
+  year   = {2026},
+  url    = {https://github.com/Mercity-AI/Simula}
+}
+
+@article{davidson2026reasoning,
+  title   = {Reasoning-Driven Synthetic Data Generation and Evaluation},
+  author  = {Davidson, Tim R. and Seguin, Benoit and Bacis, Enrico and Ilharco, Cesar and Harkous, Hamza},
+  journal = {arXiv preprint arXiv:2603.29791},
+  year    = {2026}
+}
 ```
 
 ## License
